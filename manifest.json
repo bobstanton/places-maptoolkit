@@ -1,7 +1,7 @@
 {
 	"id": "places-maptoolkit",
 	"name": "Places - Maptoolkit",
-	"version": "0.0.3",
+	"version": "0.0.4",
 	"minAppVersion": "1.13.0",
 	"description": "Use Maptoolkit vector maps in Places. Add an API key for search, elevation, routing and track matching.",
 	"author": "Bob Stanton",

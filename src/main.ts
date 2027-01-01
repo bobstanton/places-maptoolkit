@@ -6,12 +6,10 @@ import { loggedRouteHttpClient } from "places-shared/services";
 import type { IPlaceExtensionSettings, IPlacesExtensionHostSettings } from "places-shared/settings";
 import { MapLibreProviderBase, buildImageAlignment, installMaplibreWorker, setGlRuntime } from "places-shared/obsidian/maplibre";
 import { type IPlacePluginExtension, type IPlacePluginExtensionExports, registerPlaceExtensionLifecycle, PLACES_EXTENSION_API_VERSION } from "places-shared/obsidian/services";
-import { apiKeySettingItem, styleDropdownItem } from "places-shared/obsidian/ui";
+import { apiKeySettingItem, countrySettingItem, languageSettingItem, styleDropdownItem } from "places-shared/obsidian/ui";
 import { createElement, configureRequestLogging, loggedRequestUrl } from "places-shared/utils";
 import { MAPTOOLKIT_ATTRIBUTION, createMaptoolkitOverlayPresets, MaptoolkitApi, STYLES, styleUrl } from "places-maptoolkit/core";
 import "maplibre-gl/dist/maplibre-gl.css";
-import "places-shared/error-styles.css";
-import "places-shared/maplibre-styles.css";
 import "./attribution.css";
 
 const icon = '<path fill="none" stroke="currentColor" stroke-width="7" stroke-linejoin="round" d="M6 83V22l29-11 30 11 29-11v61L65 83 35 72zM35 11v61M65 22v61"/>';
@@ -35,10 +33,6 @@ function createMap(options: gl.MapOptions) {
 }
 
 class MaptoolkitMap extends MapLibreProviderBase {
-  protected override getCacheableResourceUrl(url: string): string | undefined {
-    return /^https?:\/\/(?:[\w-]+\.)*maptoolkit\.org\//i.test(url) ? undefined : url;
-  }
-
   protected override constructMap(options: gl.MapOptions) { return createMap(options); }
   protected getProviderClassName() { return "maptoolkit"; }
   protected getStyleUrl(style: string) { return styleUrl(style); }
@@ -57,13 +51,13 @@ export default class MaptoolkitPlugin extends Plugin implements IPlacePluginExte
     installMaplibreWorker(gl, worker);
     setGlRuntime(gl);
     const defaultStyle = settings.defaultStyle || this.settingsDefaults.defaultStyle;
-    const api = settings.apiKey?.trim() ? new MaptoolkitApi(settings.apiKey, loggedRouteHttpClient) : undefined;
+    const api = settings.apiKey?.trim() ? new MaptoolkitApi(settings.apiKey, loggedRouteHttpClient, settings.country, settings.language) : undefined;
     return {
       apiVersion: PLACES_EXTENSION_API_VERSION,
       overlayPresets: createMaptoolkitOverlayPresets(async url => (await loggedRequestUrl({ url })).text),
       providers: [{
         name: "maptoolkit", styles, mapDefaults: { style: defaultStyle },
-        features: { poiDiscovery: true, vector: true, tileCache: false },
+        features: { poiDiscovery: true, vector: true, tileCache: true },
         map: new MaptoolkitMap(app, settings, main.units, main.developerMode),
         imageAlignment: buildImageAlignment(app, "Maptoolkit", style => styleUrl(style || defaultStyle), createMap),
         ...(api && {
@@ -75,10 +69,12 @@ export default class MaptoolkitPlugin extends Plugin implements IPlacePluginExte
         })
       }],
       settingsGroup: {
-        heading: "Maptoolkit", icon: "map", reloadOn: ["defaultStyle", "apiKey"],
+        heading: "Maptoolkit", icon: "map", reloadOn: ["apiKey", "country", "language", "defaultStyle"],
         items: [
-          styleDropdownItem({ styles: STYLES, fallbackStyle: this.settingsDefaults.defaultStyle }),
-          apiKeySettingItem("Maptoolkit", "Optional. Enables search, elevation, terrain, directions, travel times and track matching. Community maps work without a key.")
+          apiKeySettingItem("Maptoolkit", "Optional. Community maps work without a key."),
+          countrySettingItem(),
+          languageSettingItem("Language for search results and directions."),
+          styleDropdownItem({ styles: STYLES, fallbackStyle: this.settingsDefaults.defaultStyle })
         ]
       }
     };

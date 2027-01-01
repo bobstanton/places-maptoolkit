@@ -1,6 +1,7 @@
+import { ProviderRateLimitTracker, executeRateLimited } from "places-shared/services";
 import type { Feature, FeatureCollection, LineString } from "geojson";
 import { type Coordinate, PlacesBoundingBox, isGeoJsonFeature } from "places-shared/geo";
-import { arrayOf, isFiniteNumber, isRecord, isText, optional, shape } from "places-shared/utils";
+import { arrayOf, isFiniteNumber, isRecord, isText, optional, parseCountryCodes, shape } from "places-shared/utils";
 import type { Place } from "places-shared/place";
 import { km, meters, type Meters } from "places-shared/units";
 import {
@@ -62,17 +63,19 @@ function point(p: Coordinate): string {
   return `${p.latitude},${p.longitude}`;
 }
 
+const limits = new ProviderRateLimitTracker(0, "maptoolkit");
+
 export class MaptoolkitApi extends ElevationServiceBase implements IPlacesService, RouteOverlayService, ISnapService, ITrackMatchService {
   readonly providerId = "maptoolkit";
   readonly displayName = "Maptoolkit";
 
-  constructor(key: string, private readonly http: RouteHttpClient) {
-    super({ apiKey: key.trim() });
+  constructor(key: string, private readonly http: RouteHttpClient, country = "", private readonly language = "en") {
+    super({ apiKey: key.trim(), country });
   }
 
   isAvailable() { return Boolean(this.extensionSettings.apiKey); }
   getProviderName() { return this.providerId; }
-  getCapabilities() { return { routeOptimization: false, distanceIsochrones: false, polygonIsochrones: true, routeConditions: ['surface', 'waytype'] as const }; }
+  getCapabilities() { return { routeOptimization: false, distanceIsochrones: false, polygonIsochrones: true, isochroneTolerance: true, routeConditions: ['surface', 'waytype'] as const }; }
   getOptionSupport() { return { wayDetails: true }; }
 
   private async request<T>(endpoint: "enhance" | "search" | "reverse" | "route" | "match" | "isochrone" | "elevation", params: URLSearchParams, valid: (value: unknown) => value is T): Promise<T> {
@@ -82,9 +85,9 @@ export class MaptoolkitApi extends ElevationServiceBase implements IPlacesServic
     const post = endpoint === "enhance" || endpoint === "route" || endpoint === "match";
     if (!post) url.search = params.toString();
     url.searchParams.set("api_key", this.extensionSettings.apiKey);
-    const response = await this.http(post
+    const response = await executeRateLimited(limits, endpoint, () => this.http(post
       ? { url: url.href, method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: params.toString() }
-      : { url: url.href });
+      : { url: url.href }));
     if (response.status >= 400 || (typeof response.json === "object" && response.json && "error" in response.json)) {
       throw new Error(formatProviderApiError({ provider: this.displayName, operation: endpoint, status: response.status, json: response.json, text: response.text }));
     }
@@ -93,7 +96,10 @@ export class MaptoolkitApi extends ElevationServiceBase implements IPlacesServic
   }
 
   private search(q: string, extra: Record<string, string> = {}) {
-    return this.request("search", new URLSearchParams({ q, language: "en", ...extra }), arrayOf(isResult));
+    const params = new URLSearchParams({ q, language: this.language || "en", ...extra });
+    const codes = parseCountryCodes(this.extensionSettings.country, "lower");
+    if (codes.length) params.set("countrycodes", codes.join(","));
+    return this.request("search", params, arrayOf(isResult));
   }
 
   lookupPlace(query: string) {
@@ -119,7 +125,7 @@ export class MaptoolkitApi extends ElevationServiceBase implements IPlacesServic
   }
 
   async lookupPlaceByCoordinates(p: Coordinate) {
-    const params = new URLSearchParams({ lat: String(p.latitude), lon: String(p.longitude), language: "en" });
+    const params = new URLSearchParams({ lat: String(p.latitude), lon: String(p.longitude), language: this.language || "en" });
     const result = await this.request("reverse", params, isRecord);
     return isResult(result) && result.display_name ? [place(result)] : [];
   }
@@ -137,7 +143,7 @@ export class MaptoolkitApi extends ElevationServiceBase implements IPlacesServic
   }
 
   private async path(endpoint: "match" | "route", points: Coordinate[], routeType: string) {
-    const params = new URLSearchParams({ routeType, points_encoded: "false", language: "en" });
+    const params = new URLSearchParams({ routeType, points_encoded: "false", language: this.language || "en" });
     for (const p of points) params.append("point", point(p));
     const data = await this.request(endpoint, params, shape({ paths: arrayOf(isPath) }));
     const path = data.paths?.[0];
@@ -203,11 +209,14 @@ export class MaptoolkitApi extends ElevationServiceBase implements IPlacesServic
   }
 
   async getIsochroneOverlay(request: IsochroneOverlayRequest): Promise<FeatureCollection> {
+    const { tolerance } = request;
+    if (tolerance !== undefined && !(tolerance >= 0 && tolerance <= 180000)) throw new Error("Isochrone tolerance must be between 0 and 180000 meters.");
     if (request.rangeType !== "time" || request.ranges.some(t => !(t >= 1 && t <= 60))) throw new Error("Maptoolkit requires travel times from 1 to 60 minutes.");
     const features: Feature[] = [];
     for (const center of request.centers) {
       for (const [index, time] of request.ranges.entries()) {
         const params = new URLSearchParams({ point: point(center), time: String(time), format: "geojson", routeType: mapTravelMode(request.mode, modes) });
+        if (tolerance !== undefined) params.set("tolerance", String(tolerance));
         const feature = await this.request("isochrone", params, isGeoJsonFeature);
         if (feature.geometry?.type !== "Polygon") throw new Error("Maptoolkit returned no isochrone polygon.");
         feature.properties = decorateIsochroneFeatureProperties({
